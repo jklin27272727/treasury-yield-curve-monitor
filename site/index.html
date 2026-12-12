@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treasury Yield Curve Monitor</title>
+<meta name="description" content="A self-updating quantitative read on the US Treasury curve: Nelson-Siegel factors, bootstrapped forwards, recession probit, PCA risk and DV01.">
+<script src="vendor/plotly-2.35.2.min.js" charset="utf-8"></script>
+<style>
+  :root {
+    --surface: #ffffff; --page: #f6f7f9; --ink: #191919; --ink2: #5c5f66; --rule: #e3e5e8;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --gray: #9aa0a6; --rec: rgba(120,120,120,.14);
+    --good: #0a7d2c; --bad: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --surface: #1e1f22; --page: #141517; --ink: #efefef; --ink2: #a3a6ab; --rule: #33353a;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --gray: #6d7278; --rec: rgba(200,200,200,.09);
+      --good: #4cc36b; --bad: #ef6b6b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+  header { background: var(--surface); border-bottom: 1px solid var(--rule); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  header .wrap { padding-top: 36px; padding-bottom: 28px; }
+  h1 { font-size: 32px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -.01em; }
+  .sub { color: var(--ink2); margin: 0; max-width: 760px; }
+  .meta { color: var(--ink2); font-size: 13px; margin-top: 14px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  nav { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--rule); }
+  nav .wrap { display: flex; gap: 18px; overflow-x: auto; white-space: nowrap; padding-top: 10px; padding-bottom: 10px; font-size: 14px; }
+  nav a { color: var(--ink2); text-decoration: none; } nav a:hover { color: var(--s1); }
+  section { scroll-margin-top: 56px; }
+  section { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; margin: 22px 0; padding: 24px 26px; }
+  h2 { font-size: 21px; margin: 0 0 4px; }
+  .lede { color: var(--ink2); margin: 0 0 14px; font-size: 15px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 22px 0 0; }
+  .tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .tile .k { font-size: 12px; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .n { font-size: 13px; color: var(--ink2); }
+  .take { border-left: 3px solid var(--s1); padding: 2px 0 2px 16px; margin: 0; }
+  .take p { margin: 0 0 10px; }
+  .chart { width: 100%; height: 400px; }
+  .chart.short { height: 330px; }
+  .cap { font-size: 14px; font-weight: 600; margin: 6px 0 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } section { padding: 18px 16px; } h1 { font-size: 26px; } }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--rule); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  .pos { color: var(--good); } .neg { color: var(--bad); }
+  .note { font-size: 13px; color: var(--ink2); margin-top: 10px; }
+  .eq { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; background: var(--page); padding: 2px 6px; border-radius: 4px; }
+  details { margin-top: 10px; font-size: 14px; color: var(--ink2); } summary { cursor: pointer; color: var(--ink); }
+  footer { color: var(--ink2); font-size: 13px; padding: 10px 0 40px; }
+  footer a, .meta a { color: var(--s1); }
+  #err { display: none; background: #fdecea; color: #8a1c1c; padding: 12px 16px; border-radius: 8px; margin: 18px 0; }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Treasury Yield Curve Monitor</h1>
+  <p class="sub">A self-updating, quantitative read on the US Treasury curve: what it is pricing for the Fed, what it says about recession risk, and how much risk a rates book is carrying. Rebuilt from FRED data every weekday.</p>
+  <div class="meta">Data as of <b id="asof">…</b> · Last rebuilt <b id="gen">…</b> · Source: FRED (H.15 constant-maturity yields, effective fed funds, NBER recessions)</div>
+  <div class="tiles" id="tiles"></div>
+</div></header>
+<nav><div class="wrap">
+  <a href="#take">Takeaways</a><a href="#curve">Curve</a><a href="#fwd">Forwards</a><a href="#factors">NS factors</a>
+  <a href="#spreads">Spreads</a><a href="#probit">Recession model</a><a href="#pca">PCA</a><a href="#risk">Risk &amp; DV01</a><a href="#regime">Regime</a><a href="#method">Method</a>
+</div></nav>
+
+<main class="wrap">
+<div id="err">Could not load data.json. If you opened this file directly, serve the folder over HTTP (e.g. <span class="eq">python3 -m http.server -d site</span>).</div>
+
+<section id="take">
+  <h2>What the curve is saying today</h2>
+  <p class="lede">Generated automatically from the numbers below on every rebuild — no hand-edited text.</p>
+  <div class="take" id="commentary"></div>
+</section>
+
+<section id="curve">
+  <h2>1 · The curve today vs. history</h2>
+  <p class="lede">Par yields across 11 maturities, with a Nelson–Siegel fit to today's curve (dashed). Changes in basis points below.</p>
+  <div id="c_curve" class="chart"></div>
+  <div style="overflow-x:auto"><table id="t_changes"></table></div>
+</section>
+
+<section id="fwd">
+  <h2>2 · What the market is pricing: bootstrapped zeros and forwards</h2>
+  <p class="lede">From the fitted par curve I bootstrap semiannual discount factors, then back out zero rates and the 1-year forward rate starting in each future year. The forward curve is the market's breakeven path for 1-year rates (expectations plus term premium).</p>
+  <div class="grid2">
+    <div><div class="cap">Term structure today</div><div id="c_fwd" class="chart"></div></div>
+    <div><div class="cap">Forwards vs. policy rate (weekly)</div><div id="c_fwdhist" class="chart"></div></div>
+  </div>
+  <p class="note">Right: 1y1y and 5y5y forwards vs. the effective fed funds rate, weekly. When 1y1y sits below fed funds, the curve is pricing cuts.</p>
+</section>
+
+<section id="factors">
+  <h2>3 · Level, slope and curvature (Nelson–Siegel factors)</h2>
+  <p class="lede">Each week the curve is compressed into three numbers: <span class="eq">y(τ) = β₀ + β₁·(1−e^(−τ/λ))/(τ/λ) + β₂·[(1−e^(−τ/λ))/(τ/λ) − e^(−τ/λ)]</span>. β₀ is the long-run level, −β₁ the slope (long minus short), β₂ the hump in the belly.</p>
+  <div id="c_ns" class="chart"></div>
+  <p class="note" id="ns_note"></p>
+</section>
+
+<section id="spreads">
+  <h2>4 · Curve spreads and inversions since 1982</h2>
+  <p class="lede">2s10s and 3m10y in basis points. Shaded bands are NBER recessions. Every recession since 1982 was preceded by a 3m10y inversion.</p>
+  <div id="c_spreads" class="chart"></div>
+  <div style="overflow-x:auto"><table id="t_spreads"></table></div>
+</section>
+
+<section id="probit">
+  <h2>5 · Recession probability model</h2>
+  <p class="lede">Following Estrella &amp; Mishkin (1998) and the New York Fed, a probit regression of "is the US in recession 12 months from now?" on the monthly-average 3m10y spread: <span class="eq">P(rec<sub>t+12</sub>) = Φ(α + β·spread<sub>t</sub>)</span>. Estimated here from scratch by maximum likelihood and re-fitted on every rebuild.</p>
+  <div id="c_probit" class="chart"></div>
+  <div id="probit_table" style="overflow-x:auto"></div>
+</section>
+
+<section id="pca">
+  <h2>6 · Principal components of daily yield changes</h2>
+  <p class="lede">PCA on the covariance of daily changes (bp) across 10 maturities over the trailing five years. Loadings are scaled to a one-standard-deviation daily move, so they read directly in bp.</p>
+  <div class="grid2">
+    <div><div class="cap">Loadings (bp per 1σ daily move)</div><div id="c_pca" class="chart short"></div></div>
+    <div><div class="cap">Share of variance explained</div><div id="c_pcavar" class="chart short"></div></div>
+  </div>
+  <p class="note" id="pca_note"></p>
+</section>
+
+<section id="risk">
+  <h2>7 · Risk: duration, DV01, convexity and factor scenarios</h2>
+  <p class="lede">Par bonds priced at today's yields. Scenario P&amp;L applies each PCA factor's one-sigma daily move to each bond using a duration–convexity approximation (ΔP ≈ −D·Δy + ½·C·Δy²), per $1mm face.</p>
+  <div style="overflow-x:auto"><table id="t_risk"></table></div>
+  <h3 style="font-size:17px;margin:26px 0 4px">Trade idea check: DV01-neutral 2s10s steepener</h3>
+  <p class="lede" id="steep_text"></p>
+  <div id="c_steep" class="chart short"></div>
+</section>
+
+<section id="regime">
+  <h2>8 · Curve regime: bull/bear, steepener/flattener</h2>
+  <p class="lede">Monthly change in the 2-year vs. the 10-year over the last three years. Above the diagonal the curve steepened; left of the anti-diagonal yields fell (bull). The latest month is highlighted.</p>
+  <div id="c_regime" class="chart"></div>
+  <div><div class="cap">10-year realized volatility (21-day, annualized bp)</div><div id="c_vol" class="chart short"></div></div>
+  <p class="note" id="vol_note"></p>
+</section>
+
+<section id="method">
+  <h2>Method, assumptions and limitations</h2>
+  <ul>
+    <li><b>Data.</b> FRED daily constant-maturity Treasury yields (DGS1MO–DGS30), effective fed funds (DFF), and NBER recession indicator (USREC). No API key; pulled fresh on every build.</li>
+    <li><b>Curve fit.</b> Nelson–Siegel with λ chosen by grid search and β by OLS on par yields. Fit RMSE is reported; NS is a smooth approximation and will not match every tenor exactly.</li>
+    <li><b>Bootstrapping.</b> The fitted par curve is sampled every 6 months to 30y and bootstrapped assuming semiannual coupons; forwards are semiannual-compounded. Treating CMT yields as par yields is standard but ignores on/off-the-run and coupon effects.</li>
+    <li><b>Forwards ≠ forecasts.</b> Forwards embed a term premium, so 5y5y is a ceiling-ish read on expected policy rates, not a pure expectation.</li>
+    <li><b>Probit.</b> One-variable model on monthly data; the target is the NBER indicator shifted 12 months, so the most recent 12 months cannot be used in estimation. It famously signalled 2023–24 recession risk that did not materialize — a useful interview talking point on post-COVID term-premium distortions.</li>
+    <li><b>Risk numbers.</b> Duration/convexity from yield-to-maturity on par bullets; scenario P&amp;L is first/second-order, ignores carry, roll-down and financing. The steepener P&amp;L uses spread change × DV01 only.</li>
+  </ul>
+  <p class="note">Code: <a id="repo" href="#">GitHub repository</a>. Rebuilt by a scheduled GitHub Action every weekday after the H.15 release. Not investment advice.</p>
+</section>
+</main>
+<footer><div class="wrap">Built with Python (numpy, pandas) and Plotly. Data: Board of Governors of the Federal Reserve System via FRED®; NBER.</div></footer>
+
+<script>
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = () => ({ s1: css('--s1'), s2: css('--s2'), s3: css('--s3'), gray: css('--gray'), ink: css('--ink'), ink2: css('--ink2'), rule: css('--rule'), rec: css('--rec'), surface: css('--surface') });
+const fmt = (x, d = 2) => x == null ? '–' : Number(x).toFixed(d);
+const sgn = (x, d = 0) => x == null ? '–' : (x > 0 ? '+' : '') + Number(x).toFixed(d);
+const cls = x => x == null ? '' : x > 0 ? 'pos' : x < 0 ? 'neg' : '';
+const ord = x => { if (x == null) return '–'; const n = Math.round(x), m = n % 100; return n + ((m > 10 && m < 14) ? 'th' : ({1:'st',2:'nd',3:'rd'}[n % 10] || 'th')); };
+const money = x => x == null ? '–' : (x < 0 ? '−$' : '$') + Math.abs(Math.round(x)).toLocaleString();
+
+function layout(extra = {}) {
+  const c = C();
+  return Object.assign({
+    paper_bgcolor: c.surface, plot_bgcolor: c.surface, font: { color: c.ink, family: '-apple-system, Segoe UI, Inter, sans-serif', size: 12 },
+    margin: { l: 56, r: 20, t: 40, b: 44 }, hovermode: 'x unified',
+    legend: { orientation: 'h', y: 1.02, yanchor: 'bottom', x: 0, font: { size: 12 } },
+    xaxis: { gridcolor: c.rule, zerolinecolor: c.rule, linecolor: c.rule, tickfont: { color: c.ink2 } },
+    yaxis: { gridcolor: c.rule, zerolinecolor: c.ink2, linecolor: c.rule, tickfont: { color: c.ink2 } },
+    hoverlabel: { font: { size: 12 } },
+  }, extra);
+}
+const cfg = { displayModeBar: false, responsive: true };
+const line = (x, y, name, color, extra = {}) => Object.assign({ x, y, name, type: 'scatter', mode: 'lines', line: { color, width: 2 } }, extra);
+function recShapes(D, x0 = '1900-01-01') {
+  return D.recessions.filter(b => b[1] >= x0).map(b => ({ type: 'rect', xref: 'x', yref: 'paper', x0: b[0], x1: b[1], y0: 0, y1: 1, fillcolor: C().rec, line: { width: 0 }, layer: 'below' }));
+}
+
+fetch('data.json?v=' + Date.now()).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(render).catch(e => { document.getElementById('err').style.display = 'block'; console.error(e); });
+
+function render(D) {
+  const c = C();
+  document.getElementById('asof').textContent = D.asof;
+  document.getElementById('gen').textContent = D.generated_utc;
+  const repo = location.hostname.endsWith('github.io') ? `https://github.com/${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}` : '#';
+  document.getElementById('repo').href = repo;
+  const T = Object.fromEntries(D.tenors.map((t, i) => [t, D.snapshots['Today'].y[i]]));
+  const ss = D.spread_stats;
+
+  // tiles
+  const tiles = [
+    ['10Y yield', fmt(T['10Y']) + '%', `${sgn(D.changes_bp['1 month ago'][D.tenors.indexOf('10Y')])} bp in 1 month`],
+    ['2s10s', sgn(ss['2s10s'].latest_bp) + ' bp', `${ord(ss['2s10s'].percentile_since_1982)} pct since 1982`],
+    ['3m10y', sgn(ss['3m10y'].latest_bp) + ' bp', ss['3m10y'].latest_bp < 0 ? `inverted ${ss['3m10y'].inverted_days_running} days` : `last inverted ${ss['3m10y'].last_inverted ?? 'n/a'}`],
+    ['5y5y forward', fmt(D.key_forwards['5y5y']) + '%', `1y1y ${fmt(D.key_forwards['1y1y'])}% · FF ${fmt(D.fed_funds)}%`],
+    ['Recession prob.', fmt(D.probit.current_prob, 0) + '%', `in ${D.probit.prob_month} (probit)`],
+    ['10Y realized vol', fmt(D.realized_vol.latest, 0) + ' bp', `${ord(D.realized_vol.pct_10y)} pct, last 10y`],
+  ];
+  document.getElementById('tiles').innerHTML = tiles.map(t => `<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="n">${t[2]}</div></div>`).join('');
+  document.getElementById('commentary').innerHTML = D.commentary.map(p => `<p>${p}</p>`).join('');
+
+  // 1. curve
+  const order = ['Today', '1 month ago', '1 year ago', '2 years ago'];
+  const cols = { 'Today': c.s1, '1 month ago': c.s3, '1 year ago': c.s2, '2 years ago': c.gray };
+  const tr = order.map(k => line(D.tenor_years, D.snapshots[k].y, `${k} (${D.snapshots[k].date})`, cols[k], {
+    mode: 'lines+markers', marker: { size: 8, line: { color: c.surface, width: 2 } }, text: D.tenors,
+    hovertemplate: '%{text}: %{y:.2f}%<extra>' + k + '</extra>', line: { color: cols[k], width: k === 'Today' ? 3 : 2 } }));
+  tr.push(line(D.ns.grid_t, D.ns.grid_y, `Nelson–Siegel fit (RMSE ${D.ns.rmse_bp} bp)`, c.ink2, { line: { color: c.ink2, width: 1.5, dash: 'dash' }, hoverinfo: 'skip' }));
+  Plotly.newPlot('c_curve', tr, layout({ hovermode: 'closest', xaxis: { ...layout().xaxis, title: 'Maturity (years)', type: 'log', tickvals: D.tenor_years, ticktext: D.tenors }, yaxis: { ...layout().yaxis, title: 'Yield (%)', ticksuffix: '%' } }), cfg);
+  let h = '<tr><th>Change (bp)</th>' + D.tenors.map(t => `<th>${t}</th>`).join('') + '</tr>';
+  h += `<tr><td>Level today</td>${D.snapshots.Today.y.map(v => `<td>${fmt(v)}%</td>`).join('')}</tr>`;
+  for (const k of Object.keys(D.changes_bp)) h += `<tr><td>vs ${k}</td>${D.changes_bp[k].map(v => `<td>${sgn(v)}</td>`).join('')}</tr>`;
+  document.getElementById('t_changes').innerHTML = h;
+
+  // 2. forwards
+  const ts = D.term_structure;
+  Plotly.newPlot('c_fwd', [
+    line(ts.t, ts.par, 'Par', c.s1, { hovertemplate: '%{y:.2f}%' }),
+    line(ts.t, ts.zero, 'Zero (spot)', c.s3, { hovertemplate: '%{y:.2f}%' }),
+    line(ts.fwd_start.map(x => x + 0.5), ts.fwd1y, '1y forward starting in year t', c.s2, { line: { color: c.s2, width: 2, shape: 'hv' }, hovertemplate: '%{y:.2f}%' }),
+  ], layout({ xaxis: { ...layout().xaxis, title: 'Years' }, yaxis: { ...layout().yaxis, ticksuffix: '%' } }), cfg);
+  const fh = D.fwd_history;
+  Plotly.newPlot('c_fwdhist', [
+    line(fh.ff.d, fh.ff.v, 'Fed funds', c.gray, { hovertemplate: '%{y:.2f}%' }),
+    line(fh['1y1y'].d, fh['1y1y'].v, '1y1y fwd', c.s1, { hovertemplate: '%{y:.2f}%' }),
+    line(fh['5y5y'].d, fh['5y5y'].v, '5y5y fwd', c.s2, { hovertemplate: '%{y:.2f}%' }),
+  ], layout({ shapes: recShapes(D, '2005-01-01'), xaxis: { ...layout().xaxis, range: ['2005-01-01', D.asof], rangeselector: rs() }, yaxis: { ...layout().yaxis, ticksuffix: '%' } }), cfg);
+
+  // 3. NS factors
+  const nh = D.ns_history;
+  Plotly.newPlot('c_ns', [
+    line(nh.level.d, nh.level.v, 'Level (β₀)', c.s1, { hovertemplate: '%{y:.2f}' }),
+    line(nh.slope.d, nh.slope.v, 'Slope (−β₁)', c.s2, { hovertemplate: '%{y:.2f}' }),
+    line(nh.curv.d, nh.curv.v, 'Curvature (β₂)', c.s3, { hovertemplate: '%{y:.2f}' }),
+  ], layout({ shapes: recShapes(D), xaxis: { ...layout().xaxis, rangeselector: rs() }, yaxis: { ...layout().yaxis, title: 'Percentage points' } }), cfg);
+  const b = D.ns.beta;
+  document.getElementById('ns_note').textContent = `Today: level ${fmt(b[0])}, slope ${fmt(-b[1])}, curvature ${fmt(b[2])}, best-fit λ = ${D.ns.lambda} years (history uses the fixed Diebold–Li λ = 1.37y so factors are comparable over time). Slope moves with the policy cycle: deeply negative ahead of 1990, 2001, 2007 and in 2022–24; it turns sharply positive as the Fed cuts into a downturn.`;
+
+  // 4. spreads
+  const sp = D.spreads;
+  Plotly.newPlot('c_spreads', [
+    line(sp['2s10s'].d, sp['2s10s'].v, '2s10s', c.s1, { hovertemplate: '%{y:.0f} bp' }),
+    line(sp['3m10y'].d, sp['3m10y'].v, '3m10y', c.s2, { hovertemplate: '%{y:.0f} bp', line: { color: c.s2, width: 1.5 } }),
+  ], layout({ shapes: recShapes(D), xaxis: { ...layout().xaxis, rangeselector: rs() }, yaxis: { ...layout().yaxis, title: 'bp', zerolinewidth: 1.5 } }), cfg);
+  h = '<tr><th>Spread</th><th>Latest</th><th>Percentile since 1982</th><th>z-score vs 5y</th><th>Inverted run (days)</th><th>Last inverted</th></tr>';
+  for (const k of ['2s10s', '3m10y', '5s30s']) { const s = ss[k]; h += `<tr><td>${k}</td><td>${sgn(s.latest_bp)} bp</td><td>${fmt(s.percentile_since_1982, 0)}</td><td>${sgn(s.z_5y, 2)}</td><td>${s.inverted_days_running}</td><td>${s.last_inverted ?? '–'}</td></tr>`; }
+  document.getElementById('t_spreads').innerHTML = h;
+
+  // 5. probit
+  const p = D.probit;
+  Plotly.newPlot('c_probit', [line(p.history.d, p.history.v, 'P(recession) 12m ahead', c.s1, { fill: 'tozeroy', fillcolor: 'rgba(37,125,224,.12)', hovertemplate: '%{y:.1f}%' })],
+    layout({ shapes: recShapes(D), showlegend: false, xaxis: { ...layout().xaxis, title: 'Month the probability refers to', rangeselector: rs() }, yaxis: { ...layout().yaxis, ticksuffix: '%', range: [0, 100] } }), cfg);
+  document.getElementById('probit_table').innerHTML = `<table><tr><th>Parameter</th><th>Estimate</th><th>Std. error</th><th>z</th></tr>
+    <tr><td>α (intercept)</td><td>${fmt(p.alpha, 3)}</td><td>${fmt(p.se_alpha, 3)}</td><td>${fmt(p.alpha / p.se_alpha, 1)}</td></tr>
+    <tr><td>β (3m10y, pp)</td><td>${fmt(p.beta, 3)}</td><td>${fmt(p.se_beta, 3)}</td><td>${fmt(p.beta / p.se_beta, 1)}</td></tr></table>
+    <p class="note">Sample ${p.sample}, n = ${p.n} months, McFadden pseudo-R² = ${fmt(p.pseudo_r2, 3)}. Latest monthly 3m10y = ${fmt(p.current_spread_pp, 2)} pp → <b>${fmt(p.current_prob, 1)}%</b> probability of recession in ${p.prob_month}. A negative β means a flatter or inverted curve raises the predicted probability.</p>`;
+
+  // 6. PCA
+  const pc = D.pca, names = ['PC1 level', 'PC2 slope', 'PC3 curvature'], pcol = [c.s1, c.s2, c.s3];
+  Plotly.newPlot('c_pca', pc.loadings_bp.map((L, k) => line(pc.tenor_years, L, names[k], pcol[k], { mode: 'lines+markers', marker: { size: 8, line: { color: c.surface, width: 2 } }, text: pc.tenors, hovertemplate: '%{text}: %{y:.2f} bp' })),
+    layout({ hovermode: 'closest', xaxis: { ...layout().xaxis, type: 'log', tickvals: pc.tenor_years, ticktext: pc.tenors } }), cfg);
+  Plotly.newPlot('c_pcavar', [{ x: names, y: pc.explained.map(x => x * 100), type: 'bar', marker: { color: pcol }, width: 0.5, text: pc.explained.map(x => (x * 100).toFixed(1) + '%'), textposition: 'outside', hovertemplate: '%{x}: %{y:.1f}%<extra></extra>' }],
+    layout({ showlegend: false, hovermode: 'closest', yaxis: { ...layout().yaxis, ticksuffix: '%', range: [0, 100] } }), cfg);
+  const cum = (pc.explained.reduce((a, b) => a + b, 0) * 100).toFixed(1);
+  document.getElementById('pca_note').textContent = `Window ${pc.window} (${pc.n} trading days). Three factors explain ${cum}% of daily curve variance — which is why hedging a rates book against level, slope and curvature (not 11 separate tenors) works in practice.`;
+
+  // 7. risk
+  h = '<tr><th>Par bond</th><th>Yield</th><th>Mod. duration</th><th>Convexity</th><th>DV01 / $1mm</th><th>1σ level</th><th>1σ slope</th><th>1σ curvature</th><th>+100 bp</th><th>−100 bp</th></tr>';
+  for (const x of D.risk) h += `<tr><td>${x.bond}</td><td>${fmt(x.yield)}%</td><td>${fmt(x.mod_dur)}</td><td>${fmt(x.convexity, 1)}</td><td>${money(x.dv01_per_mm)}</td>
+    <td class="${cls(x.pnl_1sd.level)}">${money(x.pnl_1sd.level)}</td><td class="${cls(x.pnl_1sd.slope)}">${money(x.pnl_1sd.slope)}</td><td class="${cls(x.pnl_1sd.curvature)}">${money(x.pnl_1sd.curvature)}</td>
+    <td class="neg">${money(x.pnl_up100)}</td><td class="pos">${money(x.pnl_dn100)}</td></tr>`;
+  document.getElementById('t_risk').innerHTML = h;
+  const st = D.steepener;
+  document.getElementById('steep_text').innerHTML = `To run $${st.dv01.toLocaleString()}/bp of 2s10s steepener risk at today's yields: buy <b>$${st.notional_2y_mm}mm</b> 2-year notes and sell <b>$${st.notional_10y_mm}mm</b> 10-year notes (the hedge ratio comes from the DV01s above). Holding it over the past year would have made <b class="${cls(st.pnl_total)}">${money(st.pnl_total)}</b> from the spread change alone.`;
+  Plotly.newPlot('c_steep', [line(st.pnl.d, st.pnl.v, 'Cumulative P&L', c.s1, { fill: 'tozeroy', fillcolor: 'rgba(37,125,224,.12)', hovertemplate: '$%{y:,.0f}' })],
+    layout({ showlegend: false, yaxis: { ...layout().yaxis, tickprefix: '$', title: 'P&L (trailing 1y)' } }), cfg);
+
+  // 8. regime
+  const rg = D.regime_scatter, n = rg.d.length;
+  const lim = Math.max(...rg.d2y.map(Math.abs), ...rg.d10y.map(Math.abs)) * 1.1;
+  Plotly.newPlot('c_regime', [
+    { x: rg.d2y.slice(0, -1), y: rg.d10y.slice(0, -1), text: rg.d.slice(0, -1).map((d, i) => `${d}: ${rg.label[i]}`), mode: 'markers', type: 'scatter', name: 'Past months', marker: { size: 9, color: c.gray, opacity: .7, line: { color: c.surface, width: 2 } }, hovertemplate: '%{text}<br>Δ2y %{x:+.0f} bp, Δ10y %{y:+.0f} bp<extra></extra>' },
+    { x: [rg.d2y[n - 1]], y: [rg.d10y[n - 1]], text: [`${rg.d[n - 1]}: ${rg.label[n - 1]}`], mode: 'markers+text', textposition: 'top center', type: 'scatter', name: 'Latest month', marker: { size: 14, color: c.s2, line: { color: c.surface, width: 2 } }, hovertemplate: '%{text}<br>Δ2y %{x:+.0f} bp, Δ10y %{y:+.0f} bp<extra></extra>' },
+  ], layout({ hovermode: 'closest',
+    shapes: [{ type: 'line', x0: -lim, y0: -lim, x1: lim, y1: lim, line: { color: c.ink2, width: 1, dash: 'dot' } }, { type: 'line', x0: -lim, y0: lim, x1: lim, y1: -lim, line: { color: c.ink2, width: 1, dash: 'dot' } }],
+    annotations: [['Bear steepener', 0, lim * .85], ['Bull steepener', -lim * .85, 0], ['Bull flattener', 0, -lim * .85], ['Bear flattener', lim * .85, 0]].map(a => ({ text: a[0], x: a[1], y: a[2], showarrow: false, font: { color: c.ink2, size: 12 } })),
+    xaxis: { ...layout().xaxis, title: 'Δ 2-year yield (bp, month)', range: [-lim, lim], zeroline: false }, yaxis: { ...layout().yaxis, title: 'Δ 10-year yield (bp)', range: [-lim, lim], zeroline: false } }), cfg);
+  const rv = D.realized_vol;
+  Plotly.newPlot('c_vol', [line(rv.series.d, rv.series.v, '10Y realized vol', c.s1, { hovertemplate: '%{y:.0f} bp' })],
+    layout({ showlegend: false, shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: rv.median_10y, y1: rv.median_10y, line: { color: c.ink2, dash: 'dash', width: 1 } }], yaxis: { ...layout().yaxis, ticksuffix: ' bp' } }), cfg);
+  document.getElementById('vol_note').textContent = `Dashed line: 10-year median (${fmt(rv.median_10y, 0)} bp). Current: ${fmt(rv.latest, 0)} bp. Realized basis-point vol is the input a rates desk scales position size and swaption pricing against.`;
+}
+function rs() { return { buttons: [{ count: 2, label: '2y', step: 'year', stepmode: 'backward' }, { count: 10, label: '10y', step: 'year', stepmode: 'backward' }, { step: 'all', label: 'All' }], font: { size: 11 }, x: 1, xanchor: 'right', y: 1.02, yanchor: 'bottom' }; }
+</script>
+</body>
+</html>
